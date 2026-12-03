@@ -1,0 +1,8 @@
+# Jarvis Desktop V1 daemon runtime dependencies (Python 3.9+).
+fastapi>=0.110,<1.0
+uvicorn>=0.27,<1.0
+cryptography>=42,<50
+
+# Test-only
+pytest>=8,<9
+httpx>=0.27,<1.0

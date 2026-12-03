@@ -1,0 +1,45 @@
+JarvisAI
+Copyright 2026 JarvisAI contributors
+
+This product includes software developed for the JarvisAI project
+(https://github.com/2642086672/JarvisAI-public).
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use the licensed files except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+SCOPE OF THE LICENSE / 许可范围说明
+
+The Apache License 2.0 applies to the software source code, build scripts,
+and project documentation in this repository, EXCEPT for the items below.
+Apache-2.0 适用于本仓库中的软件源代码、构建脚本与项目文档，但下列内容除外。
+
+The following items are NOT licensed under Apache-2.0. All rights are
+reserved by the repository owner; no permission is granted to use, copy,
+redistribute, or create derivative works from them:
+下列内容不在 Apache-2.0 许可范围内，版权人保留所有权利，不授予任何使用、
+复制、再分发或演绎的权利：
+
+1. Personal memory data and analysis artifacts, including but not limited to:
+   个人记忆数据与分析产物，包括但不限于：
+   - deliverables/analysis/cleanup01-memory-before.json
+   - deliverables/analysis/jmr62-raw.json
+   - deliverables/analysis/cleanup01-precheck.json
+   - deliverables/analysis/cleanup01-final.json
+   - deliverables/analysis/cleanup01-results.json
+   - JMR-HISTORICAL-62-DETAILS.csv
+   - JMR-HISTORICAL-CLEANUP-01-DETAILS.csv
+   - deliverables/evidence/jmr-device-test-01/
+   - deliverables/evidence/jme-auto-governance-01/real-db-evidence.txt
+   These files are retained for project history only and should be removed
+   from any redistribution or derivative work.
+   这些文件仅为项目历史保留，任何再分发或衍生作品都应将其移除。
+
+2. The "JarvisAI" name, logos, and branding (see also section 6 of the
+   Apache License 2.0 regarding trademarks).
+   “JarvisAI”名称、标识与品牌（另见 Apache-2.0 第 6 条关于商标的规定）。
+
+If you fork or redistribute this repository, delete the items above first.
+如果你 fork 或再分发本仓库，请先删除上述内容。

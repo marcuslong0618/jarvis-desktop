@@ -1,0 +1,37 @@
+# ---- Python daemon ----
+daemon/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- Web console ----
+web/node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# ---- Local runtime state (never commit) ----
+# The daemon keeps everything under ~/.jarvis-desktop; these guards are a
+# belt-and-braces measure in case someone starts it with HOME pointed here.
+config.json
+models.json
+secret.key
+token
+audit.jsonl
+daemon.log
+daemon.pid
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
