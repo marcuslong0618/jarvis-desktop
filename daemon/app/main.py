@@ -31,8 +31,31 @@ LOGGER = logging.getLogger("jarvis.desktop")
 
 
 def web_dist_dir() -> Path:
-    """``desktop/web/dist`` relative to this package (app/ -> daemon/ -> desktop/)."""
+    """``web/dist`` relative to this package (app/ -> daemon/ -> desktop/)."""
     return Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+def _repo_root() -> Path:
+    """Nearest ancestor holding a ``.git`` entry, else the package's desktop dir."""
+    start = Path(__file__).resolve()
+    for candidate in [start, *start.parents]:
+        if (candidate / ".git").exists():
+            return candidate
+    return start.parents[2]
+
+
+def build_hint() -> str:
+    """Path-correct build instruction for the "console not built" placeholder.
+
+    The daemon ships both inside a monorepo (``desktop/web``) and as a standalone
+    repository (``web``), so the directory is derived, never hardcoded.
+    """
+    try:
+        rel = web_dist_dir().parent.relative_to(_repo_root())
+        where = str(rel)
+    except ValueError:
+        where = "web"
+    return f"cd {where} && npm install && npm run build"
 
 
 def create_app(store: Optional[ConfigStore] = None, desktop: Optional[DesktopApp] = None) -> FastAPI:
@@ -133,7 +156,7 @@ def _mount_console(app: FastAPI) -> None:
                     "service": "jarvis-desktop",
                     "version": __version__,
                     "console": "not_built",
-                    "hint": "运行 desktop/web 的 npm run build，或用 npm run dev 使用开发服务器",
+                    "hint": build_hint(),
                     "health": "/api/v1/health",
                 },
             )

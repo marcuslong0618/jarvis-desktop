@@ -93,7 +93,7 @@ JarvisDesktop/
 │   │       ├── opencode.py / dsh.py opencode run · dsh headless
 │   │       ├── codex.py / claude_code.py   codex exec · claude -p
 │   │       └── generic_cli.py       白名单受限的自定义命令（拒绝 shell 展开）
-│   └── tests/                       6 个文件共 67 个用例；requirements.txt / pyproject.toml
+│   └── tests/                       6 个文件共 68 个用例；requirements.txt / pyproject.toml
 ├── web/                             Vite + React + TS 控制台
 │   ├── src/App.tsx                  四页外壳、令牌门、健康轮询、Toast
 │   ├── src/api/{client,types}.ts    API 方法、类型、SSE 帧解析（手动 read loop）
@@ -280,13 +280,13 @@ curl -N http://127.0.0.1:7890/api/v1/bridge/runs/<run_id>/events \
 ```bash
 cd daemon
 .venv/bin/pip install -r requirements.txt          # 已含 pytest / httpx
-.venv/bin/python -m pytest -q                      # 全量
+.venv/bin/python -m pytest -q                      # 全量 68 个用例
 .venv/bin/python -m pytest tests/test_bridge.py -q  # 只跑桥接引擎
 ```
 
-**用例数量：67 个**（`daemon/tests/` 下 6 个文件，用 `grep -rh "def test_" daemon/tests/*.py | wc -l` 核实）。全部用 `tmp_path` 作为 home，配合假 CLI 脚本与 `httpx.MockTransport` 拦截 JME，**不触碰真实 `~/.jarvis-desktop`、真实 JME、真实 CC Switch 库**。
+**用例数量：68 个**（`daemon/tests/` 下 6 个文件，用 `grep -rh "def test_" daemon/tests/*.py | wc -l` 核实）。全部用 `tmp_path` 作为 home，配合假 CLI 脚本与 `httpx.MockTransport` 拦截 JME，**不触碰真实 `~/.jarvis-desktop`、真实 JME、真实 CC Switch 库**。
 
-用例分布：`test_bridge.py` 18 · `test_models.py` 12 · `test_api.py` 10 · `test_cc_switch.py` 9 · `test_jme_proxy.py` 9 · `test_security.py` 9。
+用例分布：`test_bridge.py` 18 · `test_models.py` 12 · `test_api.py` 11 · `test_cc_switch.py` 9 · `test_jme_proxy.py` 9 · `test_security.py` 9。
 
 覆盖那几个「不测就会出事」的点：
 

@@ -126,3 +126,16 @@ def test_log_level_env_is_normalised(monkeypatch) -> None:
     assert log_level() == "info"
     monkeypatch.delenv("JARVIS_DESKTOP_LOG_LEVEL", raising=False)
     assert log_level() == "info"
+
+
+def test_unbuilt_console_hint_uses_a_valid_relative_path(client) -> None:
+    """The placeholder must name a directory that exists in *this* checkout."""
+    from pathlib import Path
+
+    from app.main import build_hint, _repo_root
+
+    hint = build_hint()
+    assert "npm run build" in hint
+    where = hint.split("cd ", 1)[1].split(" && ")[0]
+    assert (Path(_repo_root()) / where).is_dir(), f"{where} 不是有效目录"
+    assert str(Path(_repo_root())) not in hint, "提示中不得出现本机绝对路径"
