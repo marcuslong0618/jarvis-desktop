@@ -771,6 +771,53 @@ code.inline {
   gap: 14px;
 }
 
+/* --------------------------------------------------------------- pairing */
+.pair-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.pair-qr {
+  display: grid;
+  gap: 10px;
+  justify-items: stretch;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.pair-qr-image {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: #fff;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+/* The daemon emits a unitless SVG; size it here so it stays crisp at any DPI. */
+.pair-qr-image svg {
+  display: block;
+  width: min(100%, 260px);
+  height: auto;
+}
+
+.pair-meta {
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 760px) {
+  .pair-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 940px) {
   .shell {
     grid-template-columns: 1fr;

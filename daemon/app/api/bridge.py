@@ -9,6 +9,7 @@ from starlette.responses import StreamingResponse
 
 from ..container import DesktopApp
 from ..errors import BadRequest
+from ..sysinfo import platform_label, platform_name
 
 router = APIRouter(tags=["bridge"])
 
@@ -30,7 +31,8 @@ def list_apps(request: Request, refresh: bool = Query(default=False)) -> Dict[st
     return {
         "apps": [info.to_dict() for info in infos],
         "available_count": sum(1 for info in infos if info.available),
-        "platform": "darwin",
+        "platform": platform_name(),
+        "platform_label": platform_label(),
     }
 
 

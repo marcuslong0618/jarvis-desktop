@@ -10,10 +10,12 @@ from typing import Any, Callable, Dict, Optional
 import pytest
 from fastapi.testclient import TestClient
 
+from app.adapters.process import pid_alive
 from app.container import DesktopApp
 from app.main import create_app
 from app.services.bridge_engine import ACTIVE_STATES, detect_risk
-from app.services.runtime import real_workspace_dir
+from app.services.runtime import IS_WINDOWS, real_workspace_dir
+from app.sysinfo import platform_name
 
 TERMINAL = {"completed", "failed", "cancelled"}
 
@@ -65,7 +67,8 @@ def _wait_events(client: TestClient, run_id: str, minimum: int, timeout: float =
 # --------------------------------------------------------------------------- basics
 def test_apps_and_workspaces(bridge: TestClient) -> None:
     apps = bridge.get("/api/v1/bridge/apps", headers=_headers(bridge)).json()
-    assert apps["platform"] == "darwin"
+    assert apps["platform"] == platform_name()
+    assert apps["platform"] in ("win32", "darwin", "linux")
     assert [a["name"] for a in apps["apps"]] == ["fake"]
     assert apps["apps"][0]["available"] is True
 
@@ -302,8 +305,9 @@ def test_sse_resume_after_partial_consumption(bridge: TestClient) -> None:
     assert ids == [e["seq"] for e in full if e["seq"] > midpoint]
 
 
-# ------------------------------------------------------------------------ killpg
+# ------------------------------------------------------- process-tree termination
 def test_cancel_kills_whole_process_group(bridge: TestClient) -> None:
+    """The grandchild must die with the tree (``killpg`` on POSIX, ``taskkill /T`` on Windows)."""
     run = _start(bridge, "tree 进程树")
     run_id = run["run_id"]
 
@@ -322,16 +326,7 @@ def test_cancel_kills_whole_process_group(bridge: TestClient) -> None:
     bridge.post(f"/api/v1/bridge/runs/{run_id}/cancel", headers=_headers(bridge))
     _wait_state(bridge, run_id, TERMINAL)
 
-    def _dead() -> bool:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            return False
-        return False
-
-    assert wait_for(_dead, timeout=15), "孙进程必须随进程组一起被 killpg 终止"
+    assert wait_for(lambda: not pid_alive(pid), timeout=15), "孙进程必须随进程树一起被终止"
 
 
 # ------------------------------------------------------------------- validation
@@ -387,12 +382,20 @@ def test_list_runs_and_unknown_run(bridge: TestClient) -> None:
 
 
 def test_macos_root_aliases_are_canonicalised(tmp_path: Path) -> None:
-    """`/tmp` is a symlink to /private/tmp on macOS and must stay usable."""
-    assert real_workspace_dir("/tmp") == os.path.realpath("/tmp")
+    """POSIX root aliases (/tmp -> /private/tmp) stay usable; nested links are refused.
+
+    Windows has no such root aliases (a drive root is never a symlink), so the
+    alias half is POSIX-only; the "nested link is rejected" half runs everywhere.
+    """
+    if not IS_WINDOWS:
+        assert real_workspace_dir("/tmp") == os.path.realpath("/tmp")
     inside = tmp_path / "sub"
     inside.mkdir()
     link = tmp_path / "evil"
-    link.symlink_to(inside, target_is_directory=True)
+    try:
+        link.symlink_to(inside, target_is_directory=True)
+    except (OSError, NotImplementedError):  # pragma: no cover - needs dev mode/admin
+        pytest.skip("当前账户无法创建符号链接")
     with pytest.raises(Exception):
         real_workspace_dir(str(link))
 

@@ -169,18 +169,23 @@ def test_persistence_across_instances(store) -> None:
     assert second.resolve_api_key("persist") == PLAINTEXT_KEY
 
 
-def test_generic_cli_allowlist_accepts_absolute_paths(tmp_path) -> None:
-    """Regression: a leading '/' in the allowlist entry used to fail the regex."""
+def test_generic_cli_allowlist_accepts_absolute_paths(tmp_path, agent_cli) -> None:
+    """Regression: a leading '/' (and a Windows 'C:\\') in the allowlist used to fail."""
     import os
+    import sys
 
     from app.adapters.generic_cli import GenericCliAdapter, _resolve_entry
+    from app.adapters.process import IS_WINDOWS
 
-    script = tmp_path / "agent"
-    script.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
-    script.chmod(0o755)
+    script = agent_cli(tmp_path / "agent")
     assert _resolve_entry(str(script)) == str(script)
     assert _resolve_entry("../bin/sh") is None
-    assert _resolve_entry("/bin/echo") == "/bin/echo"
+    if IS_WINDOWS:
+        # Windows has no /bin/echo; the absolute-path acceptance is proven with the
+        # interpreter that is guaranteed to exist on this machine.
+        assert _resolve_entry(sys.executable) == sys.executable
+    else:
+        assert _resolve_entry("/bin/echo") == "/bin/echo"
 
     os.environ["JARVIS_DESKTOP_GENERIC_ALLOWLIST"] = str(script)
     try:
@@ -204,18 +209,17 @@ def test_generic_cli_disabled_without_allowlist() -> None:
     assert info.status == "disabled"
 
 
-def test_generic_cli_selects_allowlisted_binary(tmp_path) -> None:
+def test_generic_cli_selects_allowlisted_binary(tmp_path, agent_cli) -> None:
     """Multi-entry allowlist: adapter_options.binary picks one; others are refused."""
     import os
+    import sys
 
     from app.adapters.base import AdapterError, RunOptions
     from app.adapters.generic_cli import GenericCliAdapter
+    from app.adapters.process import IS_WINDOWS
 
-    first = tmp_path / "first-agent"
-    second = tmp_path / "second-agent"
-    for path in (first, second):
-        path.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
-        path.chmod(0o755)
+    first = agent_cli(tmp_path / "first-agent")
+    second = agent_cli(tmp_path / "second-agent")
 
     os.environ["JARVIS_DESKTOP_GENERIC_ALLOWLIST"] = f"{first},{second}"
     try:
@@ -225,23 +229,28 @@ def test_generic_cli_selects_allowlisted_binary(tmp_path) -> None:
             str(second),
             "p",
         ]
+        # A real binary that is *not* allowlisted must be refused on every platform.
+        outsider = sys.executable if IS_WINDOWS else "/bin/rm"
         with pytest.raises(AdapterError) as excinfo:
-            adapter.build_command("p", str(tmp_path), RunOptions(extra={"binary": "/bin/rm"}))
+            adapter.build_command("p", str(tmp_path), RunOptions(extra={"binary": outsider}))
         assert excinfo.value.status == 403
         assert excinfo.value.code == "binary_not_allowed"
     finally:
         os.environ.pop("JARVIS_DESKTOP_GENERIC_ALLOWLIST", None)
 
 
-def test_generic_cli_start_keeps_selected_binary(monkeypatch) -> None:
+def test_generic_cli_start_keeps_selected_binary(monkeypatch, tmp_path, agent_cli) -> None:
     """BaseAdapter.start must not rewrite an absolute argv[0] back to the first entry."""
     import os
     import subprocess
 
+    from app.adapters import process as process_mod
     from app.adapters.base import RunOptions
     from app.adapters.generic_cli import GenericCliAdapter
 
-    os.environ["JARVIS_DESKTOP_GENERIC_ALLOWLIST"] = "/bin/echo,/bin/sleep"
+    first = agent_cli(tmp_path / "first-agent")
+    second = agent_cli(tmp_path / "second-agent")
+    os.environ["JARVIS_DESKTOP_GENERIC_ALLOWLIST"] = f"{first},{second}"
     captured = {}
 
     def fake_popen(argv, **kwargs):
@@ -256,10 +265,19 @@ def test_generic_cli_start_keeps_selected_binary(monkeypatch) -> None:
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     try:
         adapter = GenericCliAdapter()
-        adapter.start("30", "/tmp", RunOptions(extra={"binary": "/bin/sleep"}))
-        assert captured["argv"][0] == "/bin/sleep", captured["argv"]
+        adapter.start("30", str(tmp_path), RunOptions(extra={"binary": str(second)}))
+        assert captured["argv"][0] == str(second), captured["argv"]
         assert captured["argv"][1] == "30"
-        assert captured["kwargs"]["start_new_session"] is True
+        # Own process group on both platforms, never a shell.
+        if process_mod.IS_WINDOWS:
+            assert captured["kwargs"]["creationflags"] == getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200
+            )
+            assert "start_new_session" not in captured["kwargs"]
+        else:
+            assert captured["kwargs"]["start_new_session"] is True
         assert captured["kwargs"].get("shell") is None
+        # UTF-8 is forced for children so a GBK console cannot break them.
+        assert captured["kwargs"]["env"]["PYTHONIOENCODING"] == "utf-8"
     finally:
         os.environ.pop("JARVIS_DESKTOP_GENERIC_ALLOWLIST", None)

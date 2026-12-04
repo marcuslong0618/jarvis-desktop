@@ -5,10 +5,18 @@ import BridgePage from "./pages/BridgePage";
 import CostPage from "./pages/CostPage";
 import MemoryPage from "./pages/MemoryPage";
 import ModelsPage from "./pages/ModelsPage";
+import PairingPanel from "./components/PairingPanel";
 import { AppContext, type ToastKind } from "./context";
-import { Badge } from "./components/ui";
+import { Badge, Modal } from "./components/ui";
 
 type PageKey = "bridge" | "memory" | "cost" | "models";
+
+/** macOS / Windows share one console; the sidebar label follows the real daemon. */
+const PLATFORM_LABEL: Record<string, string> = {
+  win32: "Windows",
+  darwin: "macOS",
+  linux: "Linux",
+};
 
 const PAGES: { key: PageKey; label: string; icon: string; title: string; subtitle: string }[] = [
   {
@@ -54,6 +62,7 @@ export default function App() {
   const [page, setPage] = useState<PageKey>("bridge");
   const [health, setHealth] = useState<Health | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [pairingOpen, setPairingOpen] = useState(false);
   const toastSeq = useRef(0);
 
   const notify = useCallback((kind: ToastKind, message: string) => {
@@ -166,7 +175,7 @@ export default function App() {
             <div className="brand-mark">J</div>
             <div className="brand-text">
               <strong>Jarvis Desktop</strong>
-              <span>V1 · macOS</span>
+              <span>V1 · {PLATFORM_LABEL[health?.platform ?? ""] ?? "桌面端"}</span>
             </div>
           </div>
           {PAGES.map((item) => (
@@ -183,6 +192,9 @@ export default function App() {
             </button>
           ))}
           <div className="sidebar-footer">
+            <button className="btn btn-sm" onClick={() => setPairingOpen(true)}>
+              手机扫码配对
+            </button>
             <span className="mono">{health?.device_name ?? "未连接"}</span>
             <span className="mono">{health?.node_id?.slice(0, 12) ?? "—"}</span>
             <button className="btn btn-ghost btn-sm" style={{ padding: 0 }} onClick={signOut}>
@@ -198,6 +210,9 @@ export default function App() {
               <p>{active.subtitle}</p>
             </div>
             <div className="topbar-right">
+              <button className="btn btn-sm" onClick={() => setPairingOpen(true)} title="生成 180 秒一次性二维码">
+                <span aria-hidden="true">▣</span> 扫码配对
+              </button>
               <Badge kind={health ? "ok" : "danger"} dot>
                 {health ? `守护进程 v${health.version}` : "守护进程离线"}
               </Badge>
@@ -227,6 +242,12 @@ export default function App() {
           </div>
         ))}
       </div>
+
+      {pairingOpen && (
+        <Modal title="手机扫码配对" onClose={() => setPairingOpen(false)}>
+          <PairingPanel onClose={() => setPairingOpen(false)} />
+        </Modal>
+      )}
     </AppContext.Provider>
   );
 }

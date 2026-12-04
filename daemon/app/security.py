@@ -171,10 +171,6 @@ class KeyVault:
         _ensure_private_dir(self.home)
         key = base64.urlsafe_b64encode(hashlib.sha256(os.urandom(64)).digest())
         atomic_write_private(path, key.decode("ascii"))
-        try:
-            os.chmod(path, PRIVATE_FILE_MODE)
-        except OSError:
-            pass
         return key
 
     def _cipher(self):

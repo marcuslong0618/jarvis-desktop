@@ -5,6 +5,7 @@ console becomes reachable from a phone, so this adapter refuses to run anything
 that is not explicitly allowlisted:
 
     JARVIS_DESKTOP_GENERIC_ALLOWLIST=/usr/local/bin/my-agent,/opt/x/bin/other
+    JARVIS_DESKTOP_GENERIC_ALLOWLIST=C:\\Tools\\agent.exe,C:\\Tools\\other.cmd
 
 Selection rules:
 
@@ -14,6 +15,10 @@ Selection rules:
   visible in ``GET /api/v1/bridge/apps``.
 
 The prompt is always a single argv element; ``shell=True`` is never used.
+
+Windows notes: entries may be ``C:\\dir\\tool.exe``, ``C:/dir/tool.cmd`` or a bare
+``tool`` resolved through ``PATH``/``PATHEXT``. The POSIX execute bit does not
+exist there, so existence plus a known executable suffix is what "runnable" means.
 """
 from __future__ import annotations
 
@@ -22,11 +27,20 @@ import re
 import shutil
 from typing import List, Optional
 
-from .base import AdapterError, AdapterInfo, BaseAdapter, RunOptions
+from .base import AdapterError, AdapterInfo, BaseAdapter, RunOptions, is_script_shim
+from .process import IS_WINDOWS
 
 ALLOWLIST_ENV = "JARVIS_DESKTOP_GENERIC_ALLOWLIST"
-#: Allow absolute paths ("/bin/echo") or bare names ("my-agent"); never globs.
-SAFE_BIN_RE = re.compile(r"^[A-Za-z0-9/][A-Za-z0-9._\-/]{0,300}$")
+
+#: Control characters are the real injection risk: they can smuggle a newline into a
+#: log line or (on Windows) a `\r` into a command line. Everything else is decided by
+#: the filesystem check below, not by a character class.
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+#: Longest path we will consider; longer than any realistic Windows path.
+_MAX_ENTRY_LEN = 1024
+#: Suffixes that Windows can execute (directly or through cmd.exe).
+WIN_SUFFIXES = (".exe", ".cmd", ".bat", ".com", ".ps1")
 
 
 def allowlist() -> List[str]:
@@ -34,15 +48,50 @@ def allowlist() -> List[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _is_safe_entry(entry: str) -> bool:
+    r"""Reject only what is structurally unusable; the filesystem decides the rest.
+
+    An earlier version used a POSIX-shaped character whitelist
+    (``^[A-Za-z0-9/\\][A-Za-z0-9._\-/\\:]{0,300}$``). It rejected real Windows paths:
+    the 8.3 short form (``C:\\Users\\ADMINI~1\\...``), any directory with a space
+    (``C:\\Program Files\\...``) or a non-ASCII user name, and UNC shares. The
+    allowlist looked configured while :func:`resolved_allowlist` returned ``[]`` and
+    the adapter reported itself as ``disabled``.
+
+    Nothing here is ever shell-expanded, and an entry only becomes usable after it
+    is confirmed to be an executable file, so the meaningful checks are: no control
+    characters, bounded length. `..` needs no special case: an absolute path is
+    validated by the existence check on its own resolved target.
+    """
+    if not entry or len(entry) > _MAX_ENTRY_LEN:
+        return False
+    if _CONTROL_RE.search(entry):
+        return False
+    return True
+
+
+def _is_executable(path: str) -> bool:
+    if not os.path.isfile(path):
+        return False
+    if IS_WINDOWS:
+        return path.lower().endswith(WIN_SUFFIXES)
+    return os.access(path, os.X_OK)
+
+
 def _resolve_entry(entry: str) -> Optional[str]:
     """Resolve one allowlist entry to an executable path, or ``None``."""
-    if not entry or not SAFE_BIN_RE.match(entry):
-        return None
-    if ".." in entry.split("/") or "\x00" in entry:
+    if not _is_safe_entry(entry):
         return None
     if os.path.isabs(entry):
-        return entry if (os.path.isfile(entry) and os.access(entry, os.X_OK)) else None
-    return shutil.which(entry)
+        if _is_executable(entry):
+            return entry
+        if IS_WINDOWS and not entry.lower().endswith(WIN_SUFFIXES):
+            for suffix in WIN_SUFFIXES:
+                if _is_executable(entry + suffix):
+                    return entry + suffix
+        return None
+    found = shutil.which(entry)
+    return found or None
 
 
 def resolved_allowlist() -> List[str]:
@@ -126,3 +175,13 @@ class GenericCliAdapter(BaseAdapter):
 
     def build_command(self, prompt: str, workspace: str, options: RunOptions) -> List[str]:
         return [self.select_binary(options), prompt]
+
+
+__all__ = [
+    "ALLOWLIST_ENV",
+    "GenericCliAdapter",
+    "allowlist",
+    "resolved_allowlist",
+    "is_script_shim",
+    "_resolve_entry",
+]

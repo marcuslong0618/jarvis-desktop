@@ -23,6 +23,40 @@ def home(tmp_path: Path) -> Path:
     return tmp_path / "jarvis-home"
 
 
+# -------------------------------------------------------------------------- helpers
+def write_cmd_shim(shim_base: Path, script: Path) -> Path:
+    """Create ``<name>.cmd`` that runs ``script`` with the current interpreter.
+
+    This is how a real npm-installed CLI lands on Windows (``claude.cmd`` next to
+    ``claude.ps1``); generating one means the Windows spawn path is exercised for
+    real instead of being skipped.
+    """
+    shim = shim_base.with_suffix(".cmd")
+    shim.write_text(
+        '@echo off\r\n"{py}" "{script}" %*\r\n'.format(py=sys.executable, script=Path(script)),
+        encoding="utf-8",
+    )
+    return shim
+
+
+def make_executable_script(path: Path) -> Path:
+    """A runnable no-op agent CLI: POSIX script, or a Windows ``.cmd`` shim."""
+    body = "#!/bin/sh\necho hi\n"
+    if os.name == "nt":
+        script = path.with_name(path.name + ".py")
+        script.write_text("import sys\nprint('hi')\n", encoding="utf-8")
+        return write_cmd_shim(path, script)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture()
+def agent_cli():
+    """Factory fixture for throwaway runnable CLIs (POSIX script / Windows .cmd)."""
+    return make_executable_script
+
+
 @pytest.fixture()
 def store(home: Path) -> ConfigStore:
     os.environ.pop("JARVIS_DESKTOP_GENERIC_ALLOWLIST", None)
@@ -64,6 +98,11 @@ def client(store: ConfigStore):
 
 
 # --------------------------------------------------------------------------- fake CLI
+#: The double is plain Python. On POSIX it is executed directly through its
+#: shebang; on Windows a `.cmd` shim is generated next to it, because Windows has
+#: no shebang support and because that is exactly how a real `npm i -g` CLI
+#: (`opencode.cmd`, `claude.cmd`) is laid out — so the Windows path is tested for
+#: real instead of being skipped.
 FAKE_CLI_SOURCE = '''#!/usr/bin/env python3
 """Test double for an agent CLI. argv[1] carries the prompt; first token = mode."""
 import json
@@ -121,6 +160,11 @@ raise SystemExit(2)
 
 @pytest.fixture()
 def fake_cli(tmp_path: Path) -> Path:
+    """A runnable agent CLI: real script on POSIX, `.cmd` shim on Windows."""
+    script = tmp_path / "fake_agent.py"
+    script.write_text(FAKE_CLI_SOURCE, encoding="utf-8")
+    if os.name == "nt":
+        return write_cmd_shim(tmp_path / "fake-agent", script)
     path = tmp_path / "fake-agent"
     path.write_text(FAKE_CLI_SOURCE, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP)

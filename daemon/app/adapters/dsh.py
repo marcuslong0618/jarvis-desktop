@@ -1,9 +1,14 @@
-"""DeepSeek Harness (``dsh``) adapter (``dsh headless "<task>"``)."""
+"""DeepSeek Harness (``dsh``) adapter (``dsh headless "<task>"``).
+
+On Windows ``dsh`` is normally a ``.cmd``/``.exe`` shim under ``%APPDATA%\\npm`` or
+``%USERPROFILE%\\.local\\bin``; :func:`resolve_executable` probes those roots and
+``PATHEXT`` so the adapter reports ``ready`` instead of ``missing``.
+"""
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
-from .base import BaseAdapter, RunOptions
+from .base import BaseAdapter, RunOptions, resolve_executable
 
 
 class DshAdapter(BaseAdapter):
@@ -12,6 +17,9 @@ class DshAdapter(BaseAdapter):
     binary_names = ("dsh",)
     version_args = ("--version",)
     notes = "dsh headless <task>：回答单个任务并退出，适合被后台派单"
+
+    def resolve_binary(self) -> Optional[str]:
+        return resolve_executable(self.binary_names)
 
     def build_command(self, prompt: str, workspace: str, options: RunOptions) -> List[str]:
         argv = ["dsh"]

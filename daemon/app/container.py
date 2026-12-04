@@ -9,6 +9,8 @@ from .config import ConfigStore
 from .services.bridge_engine import BridgeEngine
 from .services.jme_proxy import JmeProxy
 from .services.model_registry import ModelRegistry
+from .services.pairing import PairingService
+from .sysinfo import platform_label, platform_name, runtime_info
 
 
 class DesktopApp:
@@ -27,6 +29,7 @@ class DesktopApp:
         self.jme = JmeProxy(self.store, transport=jme_transport)
         self.models = ModelRegistry(self.store)
         self.engine = BridgeEngine(self.store, self.registry, audit=self.audit)
+        self.pairing = PairingService(audit=self.audit)
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -43,7 +46,9 @@ class DesktopApp:
         return {
             "status": "ok",
             "version": __version__,
-            "platform": "darwin",
+            "platform": platform_name(),
+            "platform_label": platform_label(),
+            "runtime": runtime_info(),
             "node_id": self.store.config.node_id,
             "device_name": self.store.config.device_name,
             "jme_connected": bool(self.jme.ping()),

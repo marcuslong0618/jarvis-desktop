@@ -1,11 +1,22 @@
 """Unified adapter protocol: ``discover`` / ``start`` / ``stream`` / ``cancel``.
 
 An adapter never touches the bridge engine's state machine. It only knows how to
-(a) find its CLI on this Mac, (b) build an argv that can never be shell-expanded,
+(a) find its CLI on this machine, (b) build an argv that can never be shell-expanded,
 (c) spawn it in its own process group, (d) yield interleaved stdout/stderr lines,
 and (e) tear the whole process tree down. That split is what makes the PB-1 fix
 possible: exit status is *only* read from ``Popen.wait()`` by the engine, never
 inferred from anything an adapter streams.
+
+Windows compatibility (DESKTOP-WIN-QR-V1)
+-----------------------------------------
+* ``discover`` accepts ``.exe`` / ``.cmd`` / ``.bat`` / ``.ps1`` shims by probing
+  ``PATHEXT`` plus the documented per-user install roots, without hardcoding a
+  username (``%LOCALAPPDATA%`` / ``%APPDATA%`` are read from the environment).
+* spawn uses ``CREATE_NEW_PROCESS_GROUP`` instead of ``start_new_session``;
+* ``cancel`` kills the tree with ``taskkill /T /F`` instead of ``os.killpg``;
+* the child environment forces UTF-8 (``PYTHONIOENCODING``, ``PYTHONUTF8``,
+  ``PYTHONLEGACYWINDOWSSTDIO=0``) so a GBK console cannot crash a Python child and
+  mojibake cannot reach the event log.
 """
 from __future__ import annotations
 
@@ -13,17 +24,47 @@ import os
 import queue
 import re
 import shutil
-import signal
 import subprocess
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from .process import IS_WINDOWS, popen_kwargs, terminate_tree
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,119}$")
 MAX_LINE_LEN = 4000
 DISCOVER_TIMEOUT = 8.0
+
+#: Windows script shims are executed through their interpreter, never directly by
+#: CreateProcess. ``.exe`` first: it is the only true PE binary.
+WINDOWS_EXECUTABLE_SUFFIXES: Tuple[str, ...] = (".exe", ".cmd", ".bat", ".ps1")
+
+#: Per-user install roots for the agent CLIs, expanded at discovery time. A
+#: ``{binary}`` placeholder is replaced with the bare binary name.
+WINDOWS_INSTALL_ROOTS: Tuple[str, ...] = (
+    r"{LOCALAPPDATA}\Programs\{binary}\{binary}.exe",
+    r"{LOCALAPPDATA}\Programs\{binary}\bin\{binary}.exe",
+    r"{LOCALAPPDATA}\{binary}\bin\{binary}.exe",
+    r"{APPDATA}\npm\{binary}.cmd",
+    r"{APPDATA}\npm\{binary}.exe",
+    r"{APPDATA}\npm\{binary}.ps1",
+    r"{USERPROFILE}\AppData\Roaming\npm\{binary}.cmd",
+    r"{USERPROFILE}\.local\bin\{binary}.exe",
+    r"{USERPROFILE}\.{binary}\bin\{binary}.exe",
+    r"{ProgramFiles}\{binary}\{binary}.exe",
+    r"{ProgramFiles(x86)}\{binary}\{binary}.exe",
+    r"{LOCALAPPDATA}\Microsoft\WinGet\Links\{binary}.exe",
+)
+
+#: Install roots that belong to one product only. Applying the OpenCode desktop
+#: path to every binary would report `claude --version` as `opencode v2.4.3`, i.e.
+#: every agent would look installed and actually run the same CLI.
+WINDOWS_BINARY_ROOTS: Dict[str, Tuple[str, ...]] = {
+    "opencode": (r"{LOCALAPPDATA}\Programs\ai.opencode.desktop\resources\opencode-cli.exe",),
+    "opencode-cli": (r"{LOCALAPPDATA}\Programs\ai.opencode.desktop\resources\opencode-cli.exe",),
+}
 
 
 def strip_ansi(text: str) -> str:
@@ -36,6 +77,83 @@ def sanitize_line(line: str, limit: int = MAX_LINE_LEN) -> str:
     if len(cleaned) > limit:
         cleaned = cleaned[:limit] + "…"
     return cleaned
+
+
+def child_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Environment for a spawned agent: locale + hard UTF-8 for Python children."""
+    env = dict(os.environ if base is None else base)
+    env.setdefault("LANG", "en_US.UTF-8")
+    env.setdefault("LC_ALL", "en_US.UTF-8")
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.setdefault("PYTHONUTF8", "1")
+    if IS_WINDOWS:
+        # A legacy console code page (GBK/CP1252) is what makes a Python child raise
+        # UnicodeEncodeError on the first non-ASCII character it prints.
+        env["PYTHONLEGACYWINDOWSSTDIO"] = "0"
+        env.setdefault("NO_COLOR", "1")
+    return env
+
+
+def windows_candidates(binary: str) -> List[str]:
+    """Documented per-user/machine install locations for ``binary`` on Windows."""
+    templates = list(WINDOWS_INSTALL_ROOTS) + list(WINDOWS_BINARY_ROOTS.get(binary.lower(), ()))
+    out: List[str] = []
+    seen = set()
+    for template in templates:
+        try:
+            expanded = template.format(binary=binary, **os.environ)
+        except (KeyError, IndexError, ValueError):
+            continue
+        if "{" in expanded or not expanded.strip():
+            continue
+        if expanded not in seen:
+            seen.add(expanded)
+            out.append(expanded)
+    return out
+
+
+def resolve_executable(candidates: Iterable[str], extra_dirs: Optional[Iterable[str]] = None) -> Optional[str]:
+    """Resolve the first existing executable among ``candidates``.
+
+    On Windows every candidate is also probed with the suffixes from ``PATHEXT``,
+    because ``shutil.which`` alone misses command shims written without a suffix and
+    misses the per-user install roots entirely.
+    """
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return found
+    if not IS_WINDOWS:
+        return None
+    extensions = [ext.lower() for ext in WINDOWS_EXECUTABLE_SUFFIXES]
+    pathext = os.environ.get("PATHEXT", "")
+    for ext in pathext.split(os.pathsep):
+        ext = ext.strip().lower()
+        if ext and ext not in extensions:
+            extensions.append(ext)
+    search_dirs: List[str] = [d for d in (extra_dirs or []) if d]
+    for name in candidates:
+        for directory in search_dirs:
+            for ext in extensions:
+                candidate = os.path.join(directory, name if name.lower().endswith(ext) else name + ext)
+                if os.path.isfile(candidate):
+                    return candidate
+        # Absolute candidate: probe the literal path with each suffix.
+        if os.path.isabs(name):
+            for ext in extensions:
+                candidate = name if name.lower().endswith(ext) else name + ext
+                if os.path.isfile(candidate):
+                    return candidate
+    for name in candidates:
+        for candidate in windows_candidates(name):
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def is_script_shim(path: str) -> bool:
+    return path.lower().endswith((".cmd", ".bat", ".ps1"))
 
 
 @dataclass
@@ -92,10 +210,16 @@ class BaseAdapter:
 
     # ----------------------------------------------------------------- discover
     def resolve_binary(self) -> Optional[str]:
-        for candidate in self.binary_names:
-            found = shutil.which(candidate)
-            if found:
-                return found
+        resolved = resolve_executable(self.binary_names)
+        if resolved:
+            return resolved
+        if IS_WINDOWS:
+            # Last resort: a PATH entry that holds a `.cmd`/`.ps1` shim without the
+            # bare name resolving (e.g. `npm i -g` puts `foo.cmd` next to `foo.ps1`).
+            for name in self.binary_names:
+                for candidate in windows_candidates(name):
+                    if os.path.isfile(candidate):
+                        return candidate
         return None
 
     def read_version(self, binary: str) -> Optional[str]:
@@ -106,8 +230,10 @@ class BaseAdapter:
                 stderr=subprocess.STDOUT,
                 timeout=DISCOVER_TIMEOUT,
                 check=False,
+                stdin=subprocess.DEVNULL,
+                env=child_env(),
             )
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, ValueError):
             return None
         text = sanitize_line(completed.stdout.decode("utf-8", "replace").strip().splitlines()[0] if completed.stdout else "")
         return text[:120] or None
@@ -172,21 +298,18 @@ class BaseAdapter:
         # be silently redirected to the first one.
         if not os.path.isabs(argv[0]):
             argv[0] = path
-        child_env = dict(os.environ if env is None else env)
-        child_env.setdefault("LANG", "en_US.UTF-8")
-        child_env.setdefault("LC_ALL", "en_US.UTF-8")
-        child_env["PYTHONUNBUFFERED"] = "1"
-        return subprocess.Popen(
-            argv,
+        kwargs = dict(
             cwd=workspace,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=child_env,
-            start_new_session=True,  # own process group -> killpg can nuke the tree
+            env=child_env(env),
             bufsize=0,
             close_fds=True,
         )
+        # Own process group on both platforms: killpg (POSIX) / taskkill /T (Windows).
+        kwargs.update(popen_kwargs())
+        return subprocess.Popen(argv, **kwargs)
 
     # ------------------------------------------------------------------ stream
     def stream(self, process: subprocess.Popen, stop: Optional[threading.Event] = None) -> Iterable[Tuple[str, str]]:
@@ -243,29 +366,5 @@ class BaseAdapter:
 
     # ------------------------------------------------------------------ cancel
     def cancel(self, process: subprocess.Popen, grace: float = 3.0) -> None:
-        """Terminate the whole process group (``os.killpg``), escalating to SIGKILL."""
-        if process.poll() is not None:
-            return
-        try:
-            pgid = os.getpgid(process.pid)
-        except OSError:
-            pgid = None
-        if pgid is not None:
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(pgid, sig)
-                except OSError:
-                    break
-                try:
-                    process.wait(timeout=grace)
-                    return
-                except subprocess.TimeoutExpired:
-                    continue
-        try:
-            process.terminate()
-            process.wait(timeout=grace)
-        except (OSError, subprocess.TimeoutExpired):
-            try:
-                process.kill()
-            except OSError:
-                pass
+        """Terminate the whole process tree (``os.killpg`` / ``taskkill /T /F``)."""
+        terminate_tree(process, grace=grace)

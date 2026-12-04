@@ -88,19 +88,50 @@ def resolve_db_path(configured: Optional[str]) -> Path:
 
 
 def read_only_uri(path: Path) -> str:
-    return f"file:{path}?mode=ro"
+    """A ``mode=ro`` URI that sqlite3 accepts on POSIX *and* on Windows.
+
+    ``file:C:\\Users\\me\\.cc-switch\\cc-switch.db?mode=ro`` is rejected by the
+    sqlite3 URI parser (a drive letter looks like a scheme), so the path is
+    converted through :meth:`pathlib.Path.as_uri`, which yields the canonical
+    ``file:///C:/Users/me/...`` form on Windows and ``file:///home/me/...`` on POSIX.
+    The query string is preserved so the connection stays read-only.
+    """
+    resolved = Path(path).expanduser()
+    try:
+        uri = resolved.resolve().as_uri()
+    except (ValueError, OSError):
+        uri = "file:" + resolved.as_posix()
+    return f"{uri}?mode=ro"
+
+
+def _read_only_uri_variants(path: Path) -> List[str]:
+    """Primary read-only URI plus the documented fallbacks (immutable, raw form)."""
+    primary = read_only_uri(path)
+    variants = [primary, f"{primary}&immutable=1"]
+    legacy = f"file:{Path(path).expanduser().as_posix()}?mode=ro"
+    if legacy not in variants:
+        variants.append(legacy)
+        variants.append(f"{legacy}&immutable=1")
+    return variants
 
 
 def connect_read_only(path: Path) -> sqlite3.Connection:
-    """Open read-only. ``immutable=1`` is the fallback for WAL files we may not lock."""
-    try:
-        con = sqlite3.connect(read_only_uri(path), uri=True, timeout=3.0)
-        con.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
-        return con
-    except sqlite3.Error:
-        con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=3.0)
-        con.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
-        return con
+    """Open read-only, trying every URI form before giving up.
+
+    ``immutable=1`` is the fallback for a WAL database we may not lock (another
+    process holds it); it is still opened ``mode=ro``, so a write can never land.
+    """
+    last_error: Optional[sqlite3.Error] = None
+    for uri in _read_only_uri_variants(path):
+        try:
+            con = sqlite3.connect(uri, uri=True, timeout=3.0)
+            con.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+            return con
+        except sqlite3.Error as exc:
+            last_error = exc
+            continue
+    assert last_error is not None
+    raise last_error
 
 
 def _query(con: sqlite3.Connection, sql: str, params: Sequence[Any] = ()) -> List[sqlite3.Row]:

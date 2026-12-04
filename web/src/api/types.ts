@@ -1,6 +1,6 @@
 /**
  * Typed mirror of the daemon's frozen contract (`/api/v1/*`).
- * Keep this file in sync with `desktop/daemon/app/api/*` — it is the single
+ * Keep this file in sync with the daemon's API modules (`daemon/app/api/*`) — it is the single
  * source of truth the pages compile against.
  */
 
@@ -339,4 +339,58 @@ export interface RunSnapshot {
 export interface RunList {
   runs: RunSnapshot[];
   count: number;
+}
+
+// ---------------------------------------------------------------- QR pairing
+// Shapes match ``daemon/app/api/pairing.py`` exactly. Nothing here ever
+// carries a long-lived token except ``PairingBundle.services[*].token``, which only
+// the phone receives — the console types below deliberately have no token field.
+
+export interface NetworkCandidate {
+  ip: string;
+  kind: "lan" | "tailscale" | "other" | string;
+  label: string;
+  recommended: boolean;
+  base_url: string;
+}
+
+export interface NetworkCandidates {
+  candidates: NetworkCandidate[];
+  listen: { host: string; port: number };
+  lan_enabled: boolean;
+  platform: string;
+  hint: string;
+}
+
+export interface PairingPreview {
+  pair_id: string;
+  device_name: string;
+  platform: string;
+  base_url: string;
+  jme_url: string | null;
+  jkg_url: string | null;
+  bridge_url: string | null;
+  services: { jme: boolean; jkg: boolean; bridge: boolean };
+  desktop_url?: string;
+  listen_host?: string;
+}
+
+export interface PairingQr {
+  pair_id: string;
+  expires_at: string;
+  expires_in: number;
+  ttl_seconds: number;
+  pair_uri: string;
+  qr_uri: string;
+  qr_svg: string;
+  preview: PairingPreview;
+}
+
+export interface PairingStatus {
+  pair_id: string;
+  status: "waiting" | "claimed" | "expired" | "locked";
+  expires_at: string | null;
+  expires_in: number;
+  claimed_by: string | null;
+  locked_seconds?: number;
 }

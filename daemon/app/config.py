@@ -1,16 +1,19 @@
 """Local configuration for the Jarvis Desktop daemon.
 
 Everything lives under ``~/.jarvis-desktop`` (override with
-``JARVIS_DESKTOP_HOME``), never inside the repository:
+``JARVIS_DESKTOP_HOME``), never inside the repository. On Windows that resolves to
+``%USERPROFILE%\\.jarvis-desktop``:
 
     config.json   non-secret settings + the (encrypted) JME token
     models.json   provider/model registry (API keys Fernet-encrypted)
-    secret.key    32 random bytes used by the Fernet vault (mode 0600)
+    secret.key    32 random bytes used by the Fernet vault (mode 0600 on POSIX)
     audit.jsonl   append-only audit trail of memory mutations
-    token         the console/API bearer token, written mode 0600
+    token         the console/API bearer token, written mode 0600 on POSIX
 
-The file is written atomically and always ``0600`` so a mistake can never
-publish a secret to the public repository or to another local user.
+The file is written atomically and always ``0600`` on POSIX so a mistake can never
+publish a secret to the public repository or to another local user. Windows has no
+POSIX permission bits — NTFS ACLs already deny other users access to a profile
+directory, so ``chmod`` there is a tolerated no-op rather than an error.
 """
 from __future__ import annotations
 
@@ -31,6 +34,13 @@ DEFAULT_JME_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_USD_TO_CNY = 7.20
 DEFAULT_BUDGET_DAILY_USD = 5.0
 DEFAULT_BUDGET_MONTHLY_USD = 100.0
+#: Hosts the V1 daemon may bind by default. Anything else is clamped back to loopback.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+#: The only other value a config may bind, and only with an explicit opt-in env var.
+LAN_HOST = "0.0.0.0"
+ALLOW_LAN_ENV = "JARVIS_DESKTOP_ALLOW_LAN"
+#: What ``start-win.ps1`` sets so a manual ``python -m app`` reuses the same bind.
+BIND_HOST_ENV = "JARVIS_DESKTOP_BIND_HOST"
 
 CONFIG_FILENAME = "config.json"
 MODELS_FILENAME = "models.json"
@@ -89,7 +99,7 @@ def _slug(path: str) -> str:
 
 @dataclass
 class DesktopConfig:
-    device_name: str = "jarvis-mac"
+    device_name: str = "jarvis-desktop"
     node_id: str = ""
     listen_host: str = DEFAULT_HOST
     listen_port: int = DEFAULT_PORT
@@ -145,8 +155,16 @@ class DesktopConfig:
         return cfg
 
     def sanitized(self) -> "DesktopConfig":
-        """Clamp values so a hand-edited config can never open the console to the LAN."""
-        if self.listen_host not in ("127.0.0.1", "localhost", "::1"):
+        """Clamp values so a hand-edited config can never open the console to the LAN.
+
+        ``0.0.0.0`` is accepted *only* when ``JARVIS_DESKTOP_ALLOW_LAN=1`` is set, which
+        is what the Windows one-click launcher does (a phone on the same Wi-Fi has to
+        reach the daemon to claim a pairing code). Everything else is loopback.
+        """
+        allowed_hosts = list(LOOPBACK_HOSTS)
+        if os.environ.get(ALLOW_LAN_ENV) == "1":
+            allowed_hosts.append(LAN_HOST)
+        if self.listen_host not in allowed_hosts:
             self.listen_host = DEFAULT_HOST
         if not (1 <= int(self.listen_port or 0) <= 65535):
             self.listen_port = DEFAULT_PORT
@@ -158,6 +176,7 @@ class DesktopConfig:
 
 
 def desktop_home() -> Path:
+    """``~/.jarvis-desktop`` (``%USERPROFILE%\\.jarvis-desktop`` on Windows)."""
     override = os.environ.get("JARVIS_DESKTOP_HOME")
     if override:
         return Path(_expand(override))
@@ -168,12 +187,24 @@ def _ensure_private_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path, PRIVATE_DIR_MODE)
-    except OSError:
+    except (OSError, NotImplementedError):
+        pass
+
+
+def _restrict_permissions(path: str) -> None:
+    """Apply ``0600`` where the OS can express it; a no-op on Windows."""
+    try:
+        os.chmod(path, PRIVATE_FILE_MODE)
+    except (OSError, NotImplementedError):
         pass
 
 
 def atomic_write_private(path: Path, data: str) -> None:
-    """Write ``data`` to ``path`` with mode 0600 and an atomic replace."""
+    """Write ``data`` to ``path`` with mode 0600 and an atomic replace.
+
+    ``os.replace`` is atomic on NTFS too, so the Windows path keeps the same
+    no-half-written-file guarantee; only the permission step degrades.
+    """
     _ensure_private_dir(path.parent)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
     try:
@@ -181,7 +212,7 @@ def atomic_write_private(path: Path, data: str) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp_name, PRIVATE_FILE_MODE)
+        _restrict_permissions(tmp_name)
         os.replace(tmp_name, path)
     except BaseException:
         try:
@@ -250,6 +281,10 @@ class ConfigStore:
                 changed = True
             except ValueError:
                 pass
+        bind_override = (os.environ.get(BIND_HOST_ENV) or "").strip()
+        if bind_override:
+            cfg.listen_host = bind_override
+            changed = True
         if os.environ.get("JARVIS_DESKTOP_JME_BASE_URL"):
             cfg.jme_base_url = os.environ["JARVIS_DESKTOP_JME_BASE_URL"]
             changed = True
@@ -321,4 +356,6 @@ def _default_device_name() -> str:
         host = socket.gethostname().split(".")[0].strip()
     except OSError:
         host = ""
-    return host[:64] or "jarvis-mac"
+    if not host:
+        return "jarvis-desktop"
+    return host[:64]

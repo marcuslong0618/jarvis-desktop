@@ -4,7 +4,7 @@
 
 它不是又一个聊天客户端，而是填补多台设备、多个 CLI、多份账单之间的缝隙：手机想指挥桌面干活、Linux 中枢想汇总成本、想知道今天花了多少、想管 API Key 又不想让 Key 离开本机 —— 这些在 V1 里都有端点，不是 TODO。
 
-版本 `1.0.0` · Apache-2.0 · 单进程 FastAPI，仅监听回环，无外部数据库依赖。
+版本 `1.0.0` · Apache-2.0 · 单进程 FastAPI，默认监听回环（Windows 启动脚本为手机扫码显式开局域网），无外部数据库依赖。
 
 ## 为什么值得用
 
@@ -75,28 +75,34 @@ JarvisDesktop/
 │   │   ├── container.py             DesktopApp：进程级容器（引擎 / 记忆 / 模型 / 审计）
 │   │   ├── deps.py / errors.py      鉴权依赖工厂（health 之外全局生效）·统一错误形状
 │   │   ├── audit.py                 追加式 JSONL 审计（8MB 轮转，只记指纹）
+│   │   ├── sysinfo.py               平台标识与软件探测（win32 / darwin 分支）
 │   │   ├── api/
 │   │   │   ├── __init__.py          /api/v1 装配：health 免鉴权，其余全挂依赖
 │   │   │   ├── system.py            /health · /settings
 │   │   │   ├── bridge.py            apps · workspaces · runs · events(SSE) · approve · cancel
+│   │   │   ├── pairing.py           网络地址候选 · 生成二维码 · 查询状态 · claim
 │   │   │   ├── memory.py            /memory/status · items CRUD（代理 JME）
 │   │   │   └── cost.py / models.py  成本汇总与同步 / Provider·模型 CRUD·导出
 │   │   ├── services/
 │   │   │   ├── bridge_engine.py     状态机、写锁、审批、SSE 订阅、超时、收尾
+│   │   │   ├── pairing.py           一次性配对码：TTL、单次核销、全局锁定、脱敏审计、SVG 二维码
+│   │   │   ├── netinfo.py           手机可达地址枚举与分类（局域网 / Tailscale / 其他）
 │   │   │   ├── jme_proxy.py         JME HTTP 客户端：路由映射、降级、错误翻译
 │   │   │   ├── cc_switch.py         只读 SQLite、Decimal、预算判定、同步载荷
 │   │   │   ├── model_registry.py    Provider/模型 CRUD、加密、无密钥导出
 │   │   │   └── runtime.py           工作区路径加固（绝对路径 / 无 .. / 无符号链接）
 │   │   └── adapters/
 │   │       ├── base.py              discover / build_command / start / stream / cancel
+│   │       ├── process.py           popen_kwargs / terminate_tree / pid_alive（跨平台进程组）
 │   │       ├── registry.py          注册表 + 30 秒探测缓存
 │   │       ├── opencode.py / dsh.py opencode run · dsh headless
 │   │       ├── codex.py / claude_code.py   codex exec · claude -p
 │   │       └── generic_cli.py       白名单受限的自定义命令（拒绝 shell 展开）
-│   └── tests/                       6 个文件共 68 个用例；requirements.txt / pyproject.toml
+│   └── tests/                       8 个文件共 126 个用例；requirements.txt / pyproject.toml
 ├── web/                             Vite + React + TS 控制台
-│   ├── src/App.tsx                  四页外壳、令牌门、健康轮询、Toast
+│   ├── src/App.tsx                  四页外壳、令牌门、健康轮询、Toast、配对弹窗
 │   ├── src/api/{client,types}.ts    API 方法、类型、SSE 帧解析（手动 read loop）
+│   ├── src/components/PairingPanel.tsx  地址选择 → 生成二维码 → 轮询 claim 状态
 │   ├── src/pages/BridgePage.tsx     派单、实时日志、审批、取消、运行列表
 │   ├── src/pages/{Memory,Cost}Page.tsx  记忆检索/编辑；用量区间、预算红线、明细
 │   └── src/pages/ModelsPage.tsx     Provider/模型 CRUD、密钥录入、目录导出
@@ -105,6 +111,11 @@ JarvisDesktop/
 │   ├── stop-mac.sh                  SIGTERM → 等 10s → SIGKILL（含 pid 身份校验）
 │   ├── install-launchagent.sh       生成 / --load / --unload LaunchAgent
 │   └── tray_status.py               一次性状态、--watch、--tray（无 rumps 降级）、--json
+├── win/
+│   ├── start-win.ps1                一键启动：建 venv → 构建前端 → 后台起 → 打印扫码地址与令牌
+│   ├── stop-win.ps1                 优雅停止 → 超时改 taskkill /T /F（含 pid 身份校验）
+│   ├── tray-status.py               纯标准库状态查看，与 mac/tray_status.py 输出对齐
+│   └── e2e-check.ps1                真 uvicorn 进程上的 8 步端到端自检
 └── LICENSE / NOTICE                 Apache-2.0 与来源、许可范围说明
 ```
 
@@ -152,6 +163,51 @@ curl -s http://127.0.0.1:7890/api/v1/health # 唯一免鉴权接口
 
 > 换端口或换 home：`JARVIS_DESKTOP_PORT=17890 JARVIS_DESKTOP_HOME=~/jarvis-test ./mac/start-mac.sh`。
 
+### 方式三：Windows 一键启动（PowerShell 5.1+）
+
+```powershell
+# 第一次：建 venv、装依赖、构建前端、后台启动并打开浏览器
+powershell -ExecutionPolicy Bypass -File .\win\start-win.ps1
+
+powershell -ExecutionPolicy Bypass -File .\win\start-win.ps1 -Port 17890
+powershell -ExecutionPolicy Bypass -File .\win\start-win.ps1 -Rebuild    # 强制重建前端
+powershell -ExecutionPolicy Bypass -File .\win\start-win.ps1 -Foreground # 前台运行，Ctrl-C 停
+powershell -ExecutionPolicy Bypass -File .\win\stop-win.ps1            # 停止
+```
+
+脚本从 `$PSScriptRoot` 推导布局，不写死任何绝对路径：独立仓库里布局根就是仓库根，在 `desktop/` 子目录形态里则是 `desktop\`。两边同一份脚本都能用。
+
+Windows 与 POSIX 的差异集中在三层，其余代码完全共用：
+
+| 关注点 | macOS / POSIX | Windows |
+| --- | --- | --- |
+| 平台标识 | `platform_name()` → `darwin` | → `win32`，`platform_label()` 给人类可读的 `Windows` |
+| 进程组 | `start_new_session=True` + `os.killpg` | `CREATE_NEW_PROCESS_GROUP` + `taskkill /PID <pid> /T /F` |
+| CLI 探测 | `PATH` + 可执行位 + shebang | `PATH` + `PATHEXT`（`.exe/.cmd/.bat/.ps1`）+ 每用户安装目录 |
+| 子进程编码 | 继承 UTF-8 locale | 强制 `PYTHONIOENCODING=utf-8`、`PYTHONUTF8=1`、`PYTHONLEGACYWINDOWSSTDIO=0` |
+| CC Switch 只读 URI | `file:///home/...?mode=ro` | `file:///C:/...?mode=ro`（盘符不能落进 scheme） |
+| 默认监听 | 回环，跨设备走 SSH 隧道 | `0.0.0.0`（手机扫码需要），`-BindHost 127.0.0.1` 可收回 |
+
+局域网绑定需要显式开启：配置里的 `listen_host` 只接受回环值，除非 `JARVIS_DESKTOP_ALLOW_LAN=1` —— `start-win.ps1` 会自己设好这个变量，手动 `python -m app` 时默认仍是回环。
+
+**防火墙**：首次要在「以管理员身份运行的 PowerShell」放行端口（脚本会把命令打出来）：
+
+```powershell
+New-NetFirewallRule -DisplayName 'Jarvis Desktop 7890' -Direction Inbound -Protocol TCP -LocalPort 7890 -Action Allow
+```
+
+**手机扫码地址**：`start-win.ps1` 不自己猜 IP，它向已启动的守护进程要 `/api/v1/pairing/network-candidates`。这一步值得单说，因为它踩过一个真实的坑：Windows 上如果装了 Clash/TUN 这类虚拟网卡，UDP 默认路由探测和 `gethostname()` 解析**都会指向它**（典型的 `198.18.0.1`，RFC 2544 基准网段），而真实的 Wi-Fi 地址根本探测不到 —— 手机扫了也连不上。所以 `netinfo.py` 在 Windows 上额外枚举网卡（`ipconfig`），过滤掉 Hyper-V/vEthernet/Npcap 等虚拟适配器，再用 `classify()` 统一判废回环、链路本地、RFC 2544、组播与保留段。Tailscale 的 `100.64.0.0/10` 保留并单独标注，因为那是异地配对的正常路径。
+
+端口、令牌与 home 都在 `%USERPROFILE%\.jarvis-desktop\`，不写进仓库：
+
+```powershell
+Get-Content $env:USERPROFILE\.jarvis-desktop\token
+Invoke-RestMethod http://127.0.0.1:7890/api/v1/health
+```
+
+JSON 响应带 `application/json; charset=utf-8`。这不是可选的礼仪：Windows PowerShell 5.1 的 `Invoke-RestMethod` 在没有 `charset` 时会按 OEM 代码页解码，中文全变乱码，
+而它正是脚本自带的健康检查方式。
+
 ## 开机自启与状态查看
 
 ```bash
@@ -172,6 +228,17 @@ python3 mac/tray_status.py --tray       # 菜单栏图标（需 pip install rump
 ```
 
 未装 `rumps` 时 `--tray` **降级为命令行输出**并正常退出（码 0）。pid 文件可能陈旧，所以当 HTTP 探测到进程活着而 pid 已失效时，以回环接口为准显示「运行中」。
+
+Windows 侧没有 LaunchAgent / 菜单栏，但状态查看等价：
+
+```powershell
+python win\tray-status.py            # 一次性：进程 / 端口 / 设备名 / JME / CC Switch / 可用 App
+python win\tray-status.py --watch    # 每 3 秒原地刷新
+python win\tray-status.py --json     # 给脚本消费
+python win\tray-status.py --open     # 打开控制台
+```
+
+它只用标准库，能在系统 Python、venv 或裸 `py -3` 下跑，且与 macOS 那份一样**从不打印令牌**。开机自启在 Windows 上故意没有脚本：静默改登录项不是启动脚本该干的事。需要时自己用「任务计划程序」指向 `start-win.ps1 -NoOpen` 即可。
 
 ## 四大模块
 
@@ -216,7 +283,12 @@ python3 mac/tray_status.py --tray       # 菜单栏图标（需 pip install rump
 | --- | --- | --- |
 | GET | `/health` | 免鉴权。版本、`node_id`、`device_name`、`jme_connected`、`cc_switch_available`、`detected_apps`、监听地址 |
 | GET | `/settings` | 读取配置；JME 令牌只回脱敏值 |
-| PUT | `/settings` | 局部更新；工作区须绝对路径（≤64 项），`listen_host` 仅 `127.0.0.1/localhost/::1`，`jme_token` 传空即清除 |
+| PUT | `/settings` | 局部更新；工作区须绝对路径（≤64 项），`jme_token` 传空即清除 |
+| GET | `/pairing/network-candidates` | 手机可达的 IPv4 候选，带 `kind`（`lan`/`tailscale`/`other`）与唯一 `recommended` |
+| POST | `/pairing/qr` | 生成 180 秒一次性码与本地渲染的 SVG 二维码；`host_ip` 必填，服务勾选至少一项 |
+| GET | `/pairing/status/{pair_id}` | 查询会话状态（`pending`/`claimed`/`expired`/`cancelled`） |
+| DELETE | `/pairing/session/{pair_id}` | 作废进行中的配对会话 |
+| POST | `/pairing/claim` | **免 bearer**（码即凭证）。核销后返回服务清单，同码重放回 `410` |
 | GET | `/bridge/apps` | 适配器探测；`?refresh=true` 跳过 30 秒缓存 |
 | GET | `/bridge/workspaces` | 白名单工作区；含 `status`、`locked`、`locked_by`、`git.branch`、`git.dirty_count` |
 | POST | `/bridge/runs` | 派单，返回 `202`；高危或显式要求时状态为 `awaiting_approval` |
@@ -269,7 +341,7 @@ curl -N http://127.0.0.1:7890/api/v1/bridge/runs/<run_id>/events \
 | `audit.jsonl` | 审计流水（超 8MB 轮转为 `.jsonl.1`） |
 | `daemon.log` / `daemon.pid` | 运行日志与进程号 |
 
-- **只监听回环**：`listen_host` 白名单仅 `127.0.0.1`/`localhost`/`::1`；手改 `config.json` 写成 `0.0.0.0` 也会在 `sanitized()` 里被改回，`PUT /settings` 直接 400。
+- **只监听回环**（除非显式开局域网）：`listen_host` 默认值与白名单均为 `127.0.0.1`/`localhost`/`::1`；`0.0.0.0` 仅当 `JARVIS_DESKTOP_ALLOW_LAN=1` 时被接受（`start-win.ps1` 会设），其余值在 `sanitized()` 里夹回回环。手机扫码也因此是一件需要你主动开的动作，而不是默认暴露。
 - **密钥不落明文**：`cryptography` 可用时是 Fernet（AES-128-CBC + HMAC-SHA256），不可用时**显式降级**为 `plain:v0:` 前缀并告警，不伪装成已加密；接口只回 `has_api_key` 与 `sk-...a1b2` 形态的脱敏尾号（长度 ≤8 时整串打星）。
 - **非 ASCII 令牌返回 401 而非 500**：`hmac.compare_digest` 遇到非 ASCII `str` 会抛 `TypeError`，所以先在 UTF-8 bytes 上比较，并用 total function 包住。
 - **CC Switch 只读且不碰密钥列**：只 SELECT `id/name/app_type/cost_multiplier/enabled`，`settings_config` 被 `assert_sql_safe()` 列为禁用片段；记忆操作全走 JME HTTP API，本仓库不写 JME 数据库、不引入其 schema 迁移。
@@ -280,13 +352,21 @@ curl -N http://127.0.0.1:7890/api/v1/bridge/runs/<run_id>/events \
 ```bash
 cd daemon
 .venv/bin/pip install -r requirements.txt          # 已含 pytest / httpx
-.venv/bin/python -m pytest -q                      # 全量 68 个用例
+.venv/bin/python -m pytest -q                      # 全量 126 个用例
 .venv/bin/python -m pytest tests/test_bridge.py -q  # 只跑桥接引擎
 ```
 
-**用例数量：68 个**（`daemon/tests/` 下 6 个文件，用 `grep -rh "def test_" daemon/tests/*.py | wc -l` 核实）。全部用 `tmp_path` 作为 home，配合假 CLI 脚本与 `httpx.MockTransport` 拦截 JME，**不触碰真实 `~/.jarvis-desktop`、真实 JME、真实 CC Switch 库**。
+**用例数量：126 个**（`daemon/tests/` 下 8 个文件）。全部用 `tmp_path` 作为 home，配合假 CLI 脚本与 `httpx.MockTransport` 拦截 JME，**不触碰真实 `~/.jarvis-desktop`、真实 JME、真实 CC Switch 库**。
 
-用例分布：`test_bridge.py` 18 · `test_models.py` 12 · `test_api.py` 11 · `test_cc_switch.py` 9 · `test_jme_proxy.py` 9 · `test_security.py` 9。
+用例分布：`test_pairing.py` 30 · `test_win_compat.py` 21 · `test_bridge.py` 18 · `test_api.py` 12 · `test_models.py` 12 · `test_cc_switch.py` 9 · `test_jme_proxy.py` 9 · `test_security.py` 9。
+
+Windows 上另有真进程端到端自检（不靠 TestClient，真起 uvicorn）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\win\e2e-check.ps1
+```
+
+八步：`/health` 报 `win32` → 地址候选 → 生成二维码（需 bearer）→ 免 bearer claim → 同码重放得 `410` → 审计文件不含码与令牌 → 真跑一条只读命令 → 取消一个派生孙进程的慢任务（验证整棵进程树被杀）。它用一次性 home 与固定端口 `17890`，结束时会确认守护进程已停、端口已释放。
 
 覆盖那几个「不测就会出事」的点：
 
@@ -376,13 +456,14 @@ npm run build      # 产出 web/dist，由守护进程同源托管
 - **模型管理只是目录与计价元数据**：不代理 LLM 请求、不发对话、不计费、不做路由；真正的调用在各 CLI 内部，费用由 CC Switch 记录。
 - **记忆删除受 JME 遗忘审批约束**：没有审批凭据就删不掉，这是上游治理策略，本项目选择如实透出 403 而不是绕过。
 - **审批门禁是「启动前拦截」**：按 prompt 文本判风险，不是运行期沙箱；已跑起来的进程做什么仍取决于那个 CLI。`require_approval` 只保证「进程在你点同意前不存在」。
-- **探测依赖 PATH**：适配器用 `shutil.which` 找可执行文件，GUI 启动的 LaunchAgent 环境与终端不同，可能终端能跑、开机自启后 `missing`；此时用绝对路径的 `generic_cli` 白名单更稳。
-- **`platform` 字段固定返回 `darwin`**：守护进程只依赖 POSIX 能力（进程组、`0600`、`killpg`），无 macOS 专有 API，但 Windows 需要适配层，V1 未做也未验证。
+- **探测依赖 PATH**：适配器用 `shutil.which`（Windows 上含 `PATHEXT`）找可执行文件，GUI 启动环境与终端不同，可能终端能跑、开机自启后 `missing`；此时用绝对路径的 `generic_cli` 白名单更稳。
+- **平台支持不对称**：macOS 与 Windows 都实跑验证过（Windows 侧有 `test_win_compat.py` 21 项与真进程 E2E），Linux 桌面未单独验证；守护进程只用标准库与跨平台接口，没有 macOS 专有 API。
+- **局域网绑定需显式开启**：`listen_host` 默认与白名单都是回环，只有 `JARVIS_DESKTOP_ALLOW_LAN=1` 时接受 `0.0.0.0`。手机扫码必须走局域网绑定或 Tailscale，这是刻意的手动步骤。
 - **单机单进程、SSE 缓冲 2000 条**：写锁是进程内内存状态，重启即清空，无跨机分布式锁；超长任务的早期事件会被滚出窗口，重连时收到 `gap`，需重新拉一次运行详情。
 
 ## 路线图
 
-- [ ] Windows 适配层（进程组语义、权限位、启动脚本）
+- [x] Windows 适配层（进程组语义、权限位、启动脚本、扫码配对）
 - [ ] 运行历史持久化（当前 `MAX_RUNS=200` 且只在内存，重启即失）
 - [ ] `cost/sync-payload` 推送端：定时把增量 POST 到 `linux_hub_url`，而不只是提供拉取
 - [ ] Tauri 2 套壳（协议层已就绪，`web/` 可直接复用）

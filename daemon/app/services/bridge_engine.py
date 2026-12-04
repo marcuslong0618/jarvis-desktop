@@ -28,9 +28,11 @@ from datetime import datetime, timezone
 from typing import Any, Deque, Dict, Iterator, List, Optional
 
 from ..adapters.base import AdapterError, RunOptions, strip_ansi
+from ..adapters.process import IS_WINDOWS, terminate_tree
 from ..adapters.registry import AdapterRegistry, DEFAULT_AGENT
 from ..errors import ApiError, BadRequest, Conflict, NotFound
-from .runtime import real_workspace_dir
+from ..services.runtime import real_workspace_dir
+from ..sysinfo import platform_name
 
 ACTIVE_STATES = frozenset({"queued", "running", "awaiting_approval"})
 TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
@@ -196,7 +198,7 @@ class BridgeEngine:
         return {
             "apps": [info.to_dict() for info in infos],
             "available_count": sum(1 for info in infos if info.available),
-            "platform": "darwin",
+            "platform": platform_name(),
         }
 
     # ---------------------------------------------------------------------- create

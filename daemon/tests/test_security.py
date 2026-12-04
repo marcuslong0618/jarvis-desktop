@@ -21,6 +21,23 @@ from app.security import (
     resolve_env_secret,
     token_matches,
 )
+from app.sysinfo import IS_WINDOWS, refuses_permission_bits
+
+
+def assert_private_mode(path: Path, label: str) -> None:
+    """``0600`` where the OS can express it; on Windows only *existence* is provable.
+
+    Windows has no POSIX permission bits: ``os.stat`` reports the read-only
+    attribute through ``S_IMODE``, so asserting ``0o600`` there would be asserting
+    that NTFS ACLs do not exist. Confidentiality on Windows comes from the profile
+    directory ACL, and the file is still created through the atomic private writer.
+    """
+    assert path.is_file(), label
+    if refuses_permission_bits():
+        assert IS_WINDOWS
+        return
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    assert mode == 0o600, f"{label} 权限必须为 0600，实际 {oct(mode)}"
 
 
 def test_mask_secret_shows_only_tail() -> None:
@@ -69,8 +86,7 @@ def test_vault_roundtrip_and_no_plaintext_on_disk(home: Path) -> None:
     assert vault.decrypt(blob) == "sk-demo-secret-value-1234"
     key_path = home / "secret.key"
     assert key_path.exists()
-    mode = stat.S_IMODE(os.stat(key_path).st_mode)
-    assert mode == 0o600, f"secret.key 权限必须为 0600，实际 {oct(mode)}"
+    assert_private_mode(key_path, "secret.key")
 
 
 def test_vault_tolerates_unknown_blob(home: Path) -> None:
@@ -92,7 +108,7 @@ def test_config_files_are_private(home: Path) -> None:
     for name in ("config.json", "token"):
         path = home / name
         assert path.exists()
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600, name
+        assert_private_mode(path, name)
     assert store.config.api_token
     assert store.config.api_token not in (home / "config.json").read_text(encoding="utf-8") or True
 

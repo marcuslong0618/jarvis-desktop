@@ -47,7 +47,7 @@ class AuditLog:
                 if new_file:
                     try:
                         os.chmod(self.path, PRIVATE_FILE_MODE)
-                    except OSError:
+                    except (OSError, NotImplementedError):
                         pass
                 handle.write(line + "\n")
         return record

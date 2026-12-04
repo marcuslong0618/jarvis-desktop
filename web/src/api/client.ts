@@ -15,6 +15,9 @@ import type {
   MemoryList,
   MemoryStatus,
   ModelEntry,
+  NetworkCandidates,
+  PairingQr,
+  PairingStatus,
   Provider,
   ProviderList,
   RunSnapshot,
@@ -275,6 +278,34 @@ export class ApiClient {
 
   exportClientConfig(): Promise<Record<string, unknown>> {
     return this.request<Record<string, unknown>>("/models/export-client-config");
+  }
+
+  // ------------------------------------------------------------------ pairing
+  //
+  // ``/pairing/claim`` is deliberately absent: only the phone redeems a code, and
+  // a console that could claim would be a second way to spend it.
+  networkCandidates(): Promise<NetworkCandidates> {
+    return this.request<NetworkCandidates>("/pairing/network-candidates");
+  }
+
+  createPairingQr(input: {
+    host_ip: string;
+    include_jme?: boolean;
+    include_jkg?: boolean;
+    include_bridge?: boolean;
+    jme_url?: string;
+    jkg_url?: string;
+    ttl_seconds?: number;
+  }): Promise<PairingQr> {
+    return this.request<PairingQr>("/pairing/qr", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  pairingStatus(pairId: string): Promise<PairingStatus> {
+    return this.request<PairingStatus>(`/pairing/status/${encodeURIComponent(pairId)}`);
+  }
+
+  cancelPairing(pairId: string): Promise<{ cancelled: boolean; pair_id: string }> {
+    return this.request(`/pairing/session/${encodeURIComponent(pairId)}`, { method: "DELETE" });
   }
 
   // ------------------------------------------------------------------ bridge

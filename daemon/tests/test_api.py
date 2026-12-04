@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
+
+from app.sysinfo import platform_name
 
 
 def _raw_utf8_header(value: str) -> bytes:
@@ -17,7 +20,10 @@ def test_health_is_public(client, store) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert body["platform"] == "darwin"
+    # The daemon reports the real runtime platform (win32 / darwin / linux); a
+    # hardcoded value is what made a Windows run look like a Mac run to the phone.
+    assert body["platform"] == platform_name()
+    assert body["platform"] in ("win32", "darwin", "linux")
     assert body["node_id"] == store.config.node_id
     assert isinstance(body["detected_apps"], list)
     assert set(body) >= {"status", "version", "platform", "node_id", "jme_connected", "cc_switch_available"}
@@ -32,6 +38,7 @@ def test_protected_endpoints_require_token(client) -> None:
         "/api/v1/bridge/apps",
         "/api/v1/bridge/workspaces",
         "/api/v1/bridge/runs",
+        "/api/v1/pairing/network-candidates",
     ):
         response = client.get(path)
         assert response.status_code == 401, path
@@ -96,6 +103,29 @@ def test_settings_rejects_bad_values(client, auth) -> None:
 def test_workspace_whitelist_requires_absolute_paths(client, auth) -> None:
     response = client.put("/api/v1/settings", headers=auth, json={"allowed_workspaces": [{"path": "relative/dir"}]})
     assert response.status_code == 400
+
+
+def test_workspace_whitelist_accepts_each_platforms_absolute_form(client, auth) -> None:
+    """A Windows drive/UNC path must be accepted, not rejected as "not absolute".
+
+    The old check was ``path.startswith(("/", "~"))``, so ``D:\\work`` — the only
+    absolute form a Windows operator can type — failed with 400 and the phone
+    bridge was unusable.
+    """
+    from app.api.system import _looks_absolute
+
+    for good in ("/srv/app", "~/work", "C:\\work\\app", "c:/work/app", "\\\\host\\share\\dir"):
+        assert _looks_absolute(good), good
+    # ``~user/x`` is fine too: ``WorkspaceEntry`` runs ``expanduser`` on it.
+    for bad in ("", "relative/dir", "C:relative", "\\\\?\\C:\\work", "./x"):
+        assert not _looks_absolute(bad), bad
+
+    response = client.put(
+        "/api/v1/settings",
+        headers=auth,
+        json={"allowed_workspaces": [{"path": "C:\\work\\app" if os.name == "nt" else "/srv/app"}]},
+    )
+    assert response.status_code == 200, response.text
 
 
 def test_console_placeholder_or_index(client) -> None:

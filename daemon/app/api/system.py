@@ -1,10 +1,12 @@
 """Health and settings endpoints (contract 2.1)."""
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Request
 
+from ..config import ALLOW_LAN_ENV, LAN_HOST, LOOPBACK_HOSTS
 from ..container import DesktopApp
 from ..errors import BadRequest
 from ..security import mask_secret
@@ -71,6 +73,21 @@ def put_settings(request: Request, payload: Optional[Dict[str, Any]] = None) -> 
     return _settings_payload(app)
 
 
+def _looks_absolute(path: str) -> bool:
+    """A path the daemon will accept: POSIX absolute/``~`` or a Windows absolute.
+
+    ``~`` is expanded later by :class:`WorkspaceEntry`; ``C:\\dir`` and
+    ``\\\\host\\share\\dir`` are absolute on Windows. ``C:dir`` (drive-relative) and
+    ``\\\\?\\`` (NT namespace) are refused by ``runtime.real_workspace_dir`` anyway,
+    so they are not accepted here either.
+    """
+    if path.startswith(("/", "~")):
+        return True
+    if len(path) >= 3 and path[1] == ":" and path[2] in ("\\", "/") and path[0].isalpha():
+        return True
+    return path.startswith("\\\\") and not path.startswith("\\\\?\\")
+
+
 def _validate_patch(patch: Dict[str, Any]) -> None:
     if "listen_port" in patch:
         try:
@@ -80,8 +97,15 @@ def _validate_patch(patch: Dict[str, Any]) -> None:
         if not 1 <= port <= 65535:
             raise BadRequest("invalid_request", "listen_port 必须在 1..65535")
         patch["listen_port"] = port
-    if "listen_host" in patch and patch["listen_host"] not in ("127.0.0.1", "localhost", "::1"):
-        raise BadRequest("invalid_request", "V1 仅允许监听本机回环地址")
+    if "listen_host" in patch:
+        allowed_hosts = list(LOOPBACK_HOSTS)
+        if os.environ.get(ALLOW_LAN_ENV) == "1":
+            allowed_hosts.append(LAN_HOST)
+        if patch["listen_host"] not in allowed_hosts:
+            raise BadRequest(
+                "invalid_request",
+                f"监听地址仅允许回环地址{'（已开启局域网模式）或 ' + LAN_HOST if LAN_HOST in allowed_hosts else ''}",
+            )
     for field in ("budget_daily_usd", "budget_monthly_usd", "usd_to_cny_rate", "jme_timeout_seconds"):
         if field in patch:
             try:
@@ -107,8 +131,8 @@ def _validate_patch(patch: Dict[str, Any]) -> None:
                 path = str(item.get("path") or "").strip()
             else:
                 path = str(item or "").strip()
-            if path and not path.startswith(("/", "~")):
-                raise BadRequest("invalid_request", "工作区路径必须为绝对路径（或 ~ 开头）")
+            if path and not _looks_absolute(path):
+                raise BadRequest("invalid_request", "工作区路径必须为绝对路径（/ 或 ~ 开头，Windows 为 C:\\ 或 \\\\host\\share）")
     for field in ("device_name", "linux_hub_url", "cc_switch_db_path"):
         if field in patch:
             patch[field] = str(patch[field] or "").strip()[:400]
